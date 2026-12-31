@@ -90,6 +90,21 @@ let
     })).overrideAttrs (old: {
       # Preserve the conventional interface without retaining LLVM in GL's closure.
       passthru = old.passthru // { opencl = rusticl; };
+      # Backport aurora-silicon/mesa e2aef8e (PR #3468): make the hk_host_alias
+      # test accept Linux 7.4+ anonymous /dev/zero MAP_PRIVATE mappings. On our
+      # kernel (7.4.0-aurora27) mmap_zero_prepare() anonymizes a private
+      # /dev/zero mapping (00:00 0, no pathname), so it is indistinguishable
+      # from PRIVATE_ANON in /proc/self/maps and the pre-fix test wrongly
+      # expected OTHER. The pinned mesa-aurora 6e98bc6 predates the fix; scoped
+      # to the stable pin (edge may carry a different test file). Test-only;
+      # fails loud and should be dropped once the pin includes the commit.
+      patches = (old.patches or [ ]) ++ final.lib.optionals (name == "mesa-aurora") [
+        (final.fetchpatch {
+          name = "hk-tests-accept-linux-7.4-anon-dev-zero.patch";
+          url = "https://github.com/aurora-silicon/mesa/commit/e2aef8ee7e810933949d1aeeacc7e32ebac1c068.patch";
+          hash = "sha256-83Gw5WD9Dc9qU+cwbSvLpMffxSYEY+D5qwvAK1Rrn9k=";
+        })
+      ];
     });
     aurora-lavapipe = final.callPackage ./lavapipe.nix hostArgs;
     aurora-rusticl = final.callPackage ./rusticl.nix hostArgs;
@@ -346,7 +361,17 @@ in {
   });
 
   libfprint = prev.libfprint.overrideAttrs (old: {
-    src = source "libfprint";
+    # GitLab's auto-generated API archive tarballs get recompressed server-side, so
+    # the flat tarball hash (sources.json nix_hash) drifts and breaks a rebuild.
+    # Fetch by git tree instead: fetchFromGitLab hashes the unpacked tree, which is
+    # immune to recompression. Same commit as sources.json (pins.libfprint.commit).
+    src = final.fetchFromGitLab {
+      domain = "gitlab.freedesktop.org";
+      owner = "libfprint";
+      repo = "libfprint";
+      rev = pins.libfprint.commit;
+      hash = "sha256-JwD8U6CjVH+huvVFIxRWRrsWbLOEeqOd1lCMdWgPtrA=";
+    };
     version = pins.libfprint.version;
     nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ final.umockdev final.python3 ];
     nativeInstallCheckInputs = [ final.umockdev (final.python3.withPackages (p: [ p.pygobject3 p.pycairo ])) ];
@@ -366,6 +391,10 @@ in {
       # Full storage as FP_DEVICE_ERROR_DATA_FULL. Only safe with fprintd's
       # apple-sep no-collection guard (0005 below); modules/sep.nix asserts it.
       ./sep/0012-aurora-report-fingerprint-storage-full.patch
+      # Not a SEP patch: drop the one upstream driver test whose umockdev USB
+      # replay is incompatible with the current libusb (egis_etu905, a device
+      # this machine does not have). Keeps the other 130 tests. See the patch.
+      ./patches/libfprint-tests-skip-egis_etu905.patch
     ];
     postPatch = (old.postPatch or "") + ''
       install -Dm644 ${stableFile ./sep/apple-sep.h} aurora-uapi/linux/apple-sep.h
